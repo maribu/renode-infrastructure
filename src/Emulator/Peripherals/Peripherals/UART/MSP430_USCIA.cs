@@ -33,15 +33,20 @@ namespace Antmicro.Renode.Peripherals.UART
             RegistersCollection.Reset();
             InterruptEnableRegister.Reset();
             InterruptStatusRegister.Reset();
-
-            interruptTransmitPending.Value = true;
-            UpdateInterrupts();
-
             queue.Clear();
+
+            // NOTE: UCSWRST is set after reset
+            ApplySoftwareReset();
         }
 
         public void WriteChar(byte character)
         {
+            if(softwareReset.Value)
+            {
+                this.Log(LogLevel.Warning, "Dropping received character 0x{0:X2} while in software reset (UCSWRST = 1)", character);
+                return;
+            }
+
             queue.Enqueue(character);
             interruptReceivePending.Value = true;
             UpdateInterrupts();
@@ -102,6 +107,33 @@ namespace Antmicro.Renode.Peripherals.UART
 
         public event Action<byte> CharReceived;
 
+        private void ApplySoftwareReset()
+        {
+            if(!softwareReset.Value)
+            {
+                return;
+            }
+
+            // NOTE: Setting UCSWRST resets UCAxRXIE, UCAxTXIE and UCAxRXIFG
+            //       and sets UCAxTXIFG
+            interruptReceiveEnabled.Value = false;
+            interruptTransmitEnabled.Value = false;
+            KeepFlagsInSoftwareReset();
+        }
+
+        private void KeepFlagsInSoftwareReset()
+        {
+            if(softwareReset.Value)
+            {
+                // NOTE: UCAxTXIFG is set and UCAxRXIFG is reset while
+                //       UCSWRST = 1
+                interruptTransmitPending.Value = true;
+                interruptReceivePending.Value = false;
+                queue.Clear();
+            }
+            UpdateInterrupts();
+        }
+
         private void UpdateInterrupts()
         {
             var rxInterrupt = interruptReceivePending.Value && interruptReceiveEnabled.Value;
@@ -125,8 +157,9 @@ namespace Antmicro.Renode.Peripherals.UART
                 .WithTaggedFlag("UCPEN", 7)
             ;
 
-            Registers.Control1.Define(this)
-                .WithTaggedFlag("UCSWRST", 0)
+            Registers.Control1.Define(this, resetValue: 0x01)
+                .WithFlag(0, out softwareReset, name: "UCSWRST",
+                    writeCallback: (_, __) => ApplySoftwareReset())
                 .WithTaggedFlag("UCTXBRK", 1)
                 .WithTaggedFlag("UCTXADDR", 2)
                 .WithTaggedFlag("UCDORM", 3)
@@ -189,13 +222,14 @@ namespace Antmicro.Renode.Peripherals.UART
                 .WithFlag(0, out interruptReceivePending, name: "UCAxRXIFG")
                 .WithFlag(1, out interruptTransmitPending, name: "UCAxTXIFG")
                 .WithValueField(2, 6, name: "RESERVED")
-                .WithWriteCallback((_, __) => UpdateInterrupts())
+                .WithWriteCallback((_, __) => KeepFlagsInSoftwareReset())
             ;
         }
 
         private Mode CurrentMode =>
             !syncMode.Value ? Mode.UART : usciMode.Value == 0x3 ? Mode.I2C : Mode.SPI;
 
+        private IFlagRegisterField softwareReset;
         private IFlagRegisterField syncMode;
         private IValueRegisterField usciMode;
 
