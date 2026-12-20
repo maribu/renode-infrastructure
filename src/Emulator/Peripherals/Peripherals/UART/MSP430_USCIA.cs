@@ -153,11 +153,9 @@ namespace Antmicro.Renode.Peripherals.UART
                     {
                         var returnValue = queue.TryDequeue(out var character) ? (byte)character : (byte)0;
 
-                        if(queue.Count > 0)
-                        {
-                            interruptReceivePending.Value = true;
-                            UpdateInterrupts();
-                        }
+                        // NOTE: UCAxRXIFG is automatically reset when UCAxRXBUF is read
+                        interruptReceivePending.Value = queue.Count > 0;
+                        UpdateInterrupts();
 
                         return returnValue;
                     })
